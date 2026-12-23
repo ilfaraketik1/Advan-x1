@@ -652,48 +652,168 @@ write_boot;
 }
 
 export function generateWorkflowYaml(config: KernelConfig): string {
-  const clang = getClangRepoInfo(config.clangVersion);
-  const ksu = getKsuRepoInfo(config.ksuFork);
+  const defaultBranch =
+    config.sourceBranch === 'linux-5.10.y' ? 'android12-5.10' : config.sourceBranch;
+  const defaultSourceUrl =
+    config.sourceBranch === 'linux-5.10.y'
+      ? 'https://android.googlesource.com/kernel/common'
+      : config.customSourceUrl;
 
-  return `name: Build Advan X1 Kernel (GKI)
+  return `name: Build Advan X1 Kernel (All-in-One)
 
 on:
   workflow_dispatch:
     inputs:
+      preset:
+        description: 'Preset dasar (pilih custom untuk memakai semua opsi di bawah)'
+        required: true
+        type: choice
+        default: 'custom'
+        options:
+          - daily-gaming
+          - esports-120
+          - battery
+          - minimal-kmi
+          - custom
       kernel_source_url:
-        description: 'URL Git Android Common Kernel (ACK) atau repo sumber OEM'
+        description: 'URL Git sumber kernel (ACK atau repo OEM)'
         required: true
-        default: '${config.sourceBranch === 'linux-5.10.y' ? 'https://android.googlesource.com/kernel/common' : config.customSourceUrl}'
+        type: string
+        default: '${defaultSourceUrl}'
       kernel_branch:
-        description: 'Branch kernel (harus cocok dengan uname -r Advan X1)'
+        description: 'Branch kernel (harus cocok dengan adb shell uname -r)'
         required: true
-        default: '${config.sourceBranch === 'linux-5.10.y' ? 'android12-5.10' : config.sourceBranch}'
+        type: choice
+        default: '${defaultBranch}'
+        options:
+          - android12-5.10
+          - android13-5.10
+          - android14-5.15
+          - linux-5.10.y
       defconfig:
         description: 'Nama defconfig'
         required: true
+        type: string
         default: 'gki_defconfig'
-      ksu_method:
-        description: 'Integrasi KernelSU (off / kprobes / manual)'
+      clang_version:
+        description: 'Versi AOSP Clang (LLVM=1 LLVM_IAS=1)'
         required: true
-        default: '${config.ksuMethod}'
-      build_jobs:
-        description: 'Jumlah thread make (isi 1 jika ingin melacak error secara berurutan)'
+        type: choice
+        default: '${config.clangVersion}'
+        options:
+          - '17.0.2'
+          - '14.0.7'
+          - '19.0.1'
+      lto_mode:
+        description: '[custom] Mode LTO Clang'
         required: false
+        type: choice
+        default: '${config.ltoMode}'
+        options:
+          - full
+          - thin
+          - 'off'
+      timer_hz:
+        description: '[custom] Timer Frequency CONFIG_HZ'
+        required: false
+        type: choice
+        default: '${config.timerHz}'
+        options:
+          - '250'
+          - '300'
+          - '1000'
+      eas_uclamp:
+        description: '[custom] Pertahankan EAS + UClamp (schedutil)'
+        required: false
+        type: boolean
+        default: ${config.enableEasUclamp}
+      tcp_cong:
+        description: '[custom] TCP Congestion Control'
+        required: false
+        type: choice
+        default: '${config.tcpCong}'
+        options:
+          - bbr
+          - cubic
+          - westwood
+      qdisc:
+        description: '[custom] Default Queue Discipline'
+        required: false
+        type: choice
+        default: '${config.qdisc}'
+        options:
+          - fq
+          - fq_codel
+          - cake
+      zram_algo:
+        description: '[custom] Algoritma kompresi ZRAM default'
+        required: false
+        type: choice
+        default: '${config.zramDefaultAlgo}'
+        options:
+          - lz4
+          - zstd
+      io_scheduler:
+        description: '[custom] I/O Scheduler UFS 2.2 (/sys/block/${config.blockDevice})'
+        required: false
+        type: choice
+        default: '${config.ioScheduler}'
+        options:
+          - mq-deadline
+          - bfq
+          - kyber
+      swappiness:
+        description: 'Runtime vm.swappiness (10-100)'
+        required: false
+        type: string
+        default: '${config.swappiness}'
+      vfs_cache_pressure:
+        description: 'Runtime vm.vfs_cache_pressure (50-150)'
+        required: false
+        type: string
+        default: '${config.vfsCachePressure}'
+      ksu_method:
+        description: 'Metode KernelSU'
+        required: true
+        type: choice
+        default: '${config.ksuMethod}'
+        options:
+          - kprobes
+          - manual
+          - 'off'
+      ksu_fork:
+        description: 'Sumber KernelSU'
+        required: false
+        type: choice
+        default: '${config.ksuFork}'
+        options:
+          - ksu-next
+          - ksu-v095
+          - sukisu
+      localversion:
+        description: 'Label LOCALVERSION (contoh: -AdvanX1-G100-GKI)'
+        required: false
+        type: string
+        default: '${config.localVersion}'
+      build_jobs:
+        description: 'Jumlah thread make (pilih 1 untuk log linear saat debug)'
+        required: false
+        type: choice
         default: '4'
+        options:
+          - auto
+          - '4'
+          - '2'
+          - '1'
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    env:
-      CLANG_REVISION: ${clang.revision}
-      CLANG_URL: ${clang.url}
-      LOCALVERSION: "${config.localVersion}"
-
     steps:
       - name: Checkout Advan-x1 config repo
         uses: actions/checkout@v4
 
-      - name: Maximize disk space (kernel build butuh ~25GB)
+      - name: Maximize disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h
@@ -711,65 +831,314 @@ jobs:
             python-is-python3 python3 rsync swig tar unzip \\
             xz-utils zip zlib1g-dev zstd
 
-      - name: Download AOSP Clang ${config.clangVersion}
+      - name: Resolve preset & generate config fragment
+        id: cfg
+        env:
+          IN_PRESET: \${{ inputs.preset }}
+          IN_CLANG: \${{ inputs.clang_version }}
+          IN_LTO: \${{ inputs.lto_mode }}
+          IN_HZ: \${{ inputs.timer_hz }}
+          IN_EAS: \${{ inputs.eas_uclamp }}
+          IN_TCP: \${{ inputs.tcp_cong }}
+          IN_QDISC: \${{ inputs.qdisc }}
+          IN_ZRAM: \${{ inputs.zram_algo }}
+          IN_IO: \${{ inputs.io_scheduler }}
+          IN_SWAPPINESS: \${{ inputs.swappiness }}
+          IN_VFS: \${{ inputs.vfs_cache_pressure }}
+          IN_KSU_METHOD: \${{ inputs.ksu_method }}
+          IN_KSU_FORK: \${{ inputs.ksu_fork }}
+          IN_LOCALVER: \${{ inputs.localversion }}
+          IN_JOBS: \${{ inputs.build_jobs }}
+        run: |
+          set -euo pipefail
+
+          case "$IN_CLANG" in
+            "14.0.7")
+              CLANG_REV="clang-r450784e"
+              CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-13.0.0_r1/clang-r450784e.tar.gz"
+              ;;
+            "19.0.1")
+              CLANG_REV="clang-r536225"
+              CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r536225.tar.gz"
+              ;;
+            *)
+              CLANG_REV="clang-r487747c"
+              CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-14.0.0_r1/clang-r487747c.tar.gz"
+              ;;
+          esac
+
+          case "$IN_KSU_FORK" in
+            "ksu-v095")
+              KSU_URL="https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh"
+              KSU_REF="v0.9.5"
+              ;;
+            "sukisu")
+              KSU_URL="https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh"
+              KSU_REF="main"
+              ;;
+            *)
+              KSU_URL="https://raw.githubusercontent.com/rifsxd/KernelSU-Next/next/kernel/setup.sh"
+              KSU_REF="next"
+              ;;
+          esac
+
+          LTO="$IN_LTO"
+          HZ_VAL="$IN_HZ"
+          EAS="$IN_EAS"
+          TCP="$IN_TCP"
+          QDISC="$IN_QDISC"
+          ZRAM="$IN_ZRAM"
+          IO_SCHED="$IN_IO"
+          SWAPPINESS="$IN_SWAPPINESS"
+          VFS_PRESSURE="$IN_VFS"
+          KSU_METHOD="$IN_KSU_METHOD"
+          LOCALVER="$IN_LOCALVER"
+          INCLUDE_BFQ="true"
+
+          case "$IN_PRESET" in
+            "daily-gaming")
+              LTO="full"; HZ_VAL="250"; EAS="true"; TCP="bbr"; QDISC="fq"
+              ZRAM="lz4"; IO_SCHED="mq-deadline"; SWAPPINESS="60"; VFS_PRESSURE="100"
+              LOCALVER="-AdvanX1-DailyGaming"; INCLUDE_BFQ="true"
+              ;;
+            "esports-120")
+              LTO="full"; HZ_VAL="300"; EAS="true"; TCP="bbr"; QDISC="fq"
+              ZRAM="lz4"; IO_SCHED="mq-deadline"; SWAPPINESS="45"; VFS_PRESSURE="80"
+              LOCALVER="-AdvanX1-Esports120Hz"; INCLUDE_BFQ="true"
+              ;;
+            "battery")
+              LTO="full"; HZ_VAL="250"; EAS="true"; TCP="bbr"; QDISC="fq_codel"
+              ZRAM="zstd"; IO_SCHED="bfq"; SWAPPINESS="70"; VFS_PRESSURE="100"
+              LOCALVER="-AdvanX1-Battery"; INCLUDE_BFQ="true"
+              ;;
+            "minimal-kmi")
+              LTO="full"; HZ_VAL="250"; EAS="true"; TCP="bbr"; QDISC="fq"
+              ZRAM="lz4"; IO_SCHED="mq-deadline"; SWAPPINESS="60"; VFS_PRESSURE="100"
+              KSU_METHOD="off"; LOCALVER="-AdvanX1-MinimalKMI"; INCLUDE_BFQ="false"
+              ;;
+          esac
+
+          FRAGMENT="$(pwd)/kernel/arch/arm64/configs/vendor/advan_x1_active.fragment"
+          mkdir -p "$(dirname "$FRAGMENT")"
+          {
+            echo "# Auto-generated by Build Advan X1 Kernel (All-in-One)"
+            echo "# Preset: $IN_PRESET"
+            echo "CONFIG_LOCALVERSION=\\"$LOCALVER\\""
+            echo "# CONFIG_LOCALVERSION_AUTO is not set"
+            echo ""
+            if [ "$LTO" = "full" ]; then
+              echo "CONFIG_LTO_CLANG=y"
+              echo "CONFIG_LTO_CLANG_FULL=y"
+              echo "# CONFIG_LTO_CLANG_THIN is not set"
+            elif [ "$LTO" = "thin" ]; then
+              echo "CONFIG_LTO_CLANG=y"
+              echo "CONFIG_LTO_CLANG_THIN=y"
+              echo "# CONFIG_LTO_CLANG_FULL is not set"
+            else
+              echo "# CONFIG_LTO_CLANG_FULL is not set"
+              echo "# CONFIG_LTO_CLANG_THIN is not set"
+              echo "CONFIG_LTO_NONE=y"
+            fi
+            echo ""
+            echo "CONFIG_HZ_\${HZ_VAL}=y"
+            echo "CONFIG_HZ=\${HZ_VAL}"
+            echo ""
+            if [ "$EAS" = "true" ]; then
+              echo "CONFIG_ENERGY_MODEL=y"
+              echo "CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y"
+              echo "CONFIG_UCLAMP_TASK=y"
+              echo "CONFIG_UCLAMP_TASK_GROUP=y"
+              echo "CONFIG_UCLAMP_BUCKETS_COUNT=20"
+            fi
+            echo ""
+            echo "CONFIG_TCP_CONG_ADVANCED=y"
+            echo "CONFIG_TCP_CONG_BBR=y"
+            case "$TCP" in
+              "cubic")
+                echo "CONFIG_TCP_CONG_CUBIC=y"
+                echo "CONFIG_DEFAULT_CUBIC=y"
+                echo 'CONFIG_DEFAULT_TCP_CONG="cubic"'
+                ;;
+              "westwood")
+                echo "CONFIG_TCP_CONG_WESTWOOD=y"
+                echo "CONFIG_DEFAULT_WESTWOOD=y"
+                echo 'CONFIG_DEFAULT_TCP_CONG="westwood"'
+                ;;
+              *)
+                echo "CONFIG_DEFAULT_BBR=y"
+                echo 'CONFIG_DEFAULT_TCP_CONG="bbr"'
+                ;;
+            esac
+            echo "CONFIG_NET_SCH_FQ=y"
+            [ "$QDISC" = "fq_codel" ] && echo "CONFIG_NET_SCH_FQ_CODEL=y"
+            [ "$QDISC" = "cake" ] && echo "CONFIG_NET_SCH_CAKE=y"
+            echo ""
+            echo "CONFIG_ZRAM=y"
+            echo "CONFIG_CRYPTO_LZ4=y"
+            echo "CONFIG_LZ4_COMPRESS=y"
+            echo "CONFIG_LZ4_DECOMPRESS=y"
+            echo "CONFIG_CRYPTO_ZSTD=y"
+            echo "CONFIG_ZSTD_COMPRESS=y"
+            echo "CONFIG_ZSTD_DECOMPRESS=y"
+            if [ "$ZRAM" = "zstd" ]; then
+              echo "CONFIG_ZRAM_DEF_COMP_ZSTD=y"
+              echo "# CONFIG_ZRAM_DEF_COMP_LZ4 is not set"
+              echo 'CONFIG_ZRAM_DEF_COMP="zstd"'
+            else
+              echo "CONFIG_ZRAM_DEF_COMP_LZ4=y"
+              echo "# CONFIG_ZRAM_DEF_COMP_ZSTD is not set"
+              echo 'CONFIG_ZRAM_DEF_COMP="lz4"'
+            fi
+            echo ""
+            echo "CONFIG_MQ_IOSCHED_DEADLINE=y"
+            [ "$IO_SCHED" = "kyber" ] && echo "CONFIG_MQ_IOSCHED_KYBER=y"
+            if [ "$INCLUDE_BFQ" = "true" ] || [ "$IO_SCHED" = "bfq" ]; then
+              echo "CONFIG_IOSCHED_BFQ=y"
+            else
+              echo "# CONFIG_IOSCHED_BFQ is not set"
+            fi
+            if [ "$KSU_METHOD" != "off" ]; then
+              echo ""
+              echo "CONFIG_KSU=y"
+              if [ "$KSU_METHOD" = "kprobes" ]; then
+                echo "CONFIG_KPROBES=y"
+                echo "CONFIG_HAVE_KPROBES=y"
+                echo "CONFIG_KPROBE_EVENTS=y"
+              else
+                echo "# CONFIG_KSU_WITH_KPROBES is not set"
+              fi
+            fi
+          } > "$FRAGMENT"
+
+          JOBS="$IN_JOBS"
+          [ "$JOBS" = "auto" ] && JOBS="$(nproc --all)"
+
+          echo "fragment=$FRAGMENT" >> "$GITHUB_OUTPUT"
+          echo "clang_rev=$CLANG_REV" >> "$GITHUB_OUTPUT"
+          echo "clang_url=$CLANG_URL" >> "$GITHUB_OUTPUT"
+          echo "ksu_url=$KSU_URL" >> "$GITHUB_OUTPUT"
+          echo "ksu_ref=$KSU_REF" >> "$GITHUB_OUTPUT"
+          echo "ksu_method=$KSU_METHOD" >> "$GITHUB_OUTPUT"
+          echo "localver=$LOCALVER" >> "$GITHUB_OUTPUT"
+          echo "jobs=$JOBS" >> "$GITHUB_OUTPUT"
+          echo "tcp=$TCP" >> "$GITHUB_OUTPUT"
+          echo "qdisc=$QDISC" >> "$GITHUB_OUTPUT"
+          echo "zram=$ZRAM" >> "$GITHUB_OUTPUT"
+          echo "io_sched=$IO_SCHED" >> "$GITHUB_OUTPUT"
+          echo "swappiness=$SWAPPINESS" >> "$GITHUB_OUTPUT"
+          echo "vfs_pressure=$VFS_PRESSURE" >> "$GITHUB_OUTPUT"
+
+          cat "$FRAGMENT"
+
+      - name: Download AOSP Clang
+        env:
+          CLANG_URL: \${{ steps.cfg.outputs.clang_url }}
         run: |
           mkdir -p toolchain/clang
           curl -sSL "$CLANG_URL" | tar -xz -C toolchain/clang
           toolchain/clang/bin/clang --version
 
       - name: Clone kernel source
+        env:
+          SRC_URL: \${{ inputs.kernel_source_url }}
+          SRC_BRANCH: \${{ inputs.kernel_branch }}
         run: |
-          git clone --depth=1 -b "\${{ inputs.kernel_branch }}" \\
-            "\${{ inputs.kernel_source_url }}" kernel-src
+          if [ "$SRC_BRANCH" = "linux-5.10.y" ]; then
+            echo "::warning::linux-5.10.y dari kernel.org tidak memiliki patch Android GKI/KMI MediaTek dan tidak dapat langsung booting di Advan X1."
+          fi
+          git clone --depth=1 -b "$SRC_BRANCH" "$SRC_URL" kernel-src
 
-      - name: Optional KernelSU setup (${ksu.name})
-        if: inputs.ksu_method != 'off'
+      - name: Optional KernelSU setup
+        if: steps.cfg.outputs.ksu_method != 'off'
+        env:
+          KSU_URL: \${{ steps.cfg.outputs.ksu_url }}
+          KSU_REF: \${{ steps.cfg.outputs.ksu_ref }}
         run: |
           cd kernel-src
-          curl -LSs "${ksu.setupUrl}" | bash -s ${ksu.ref}
+          curl -LSs "$KSU_URL" | bash -s "$KSU_REF"
 
       - name: Build kernel Image.gz with LLVM/Clang
+        env:
+          FRAGMENT_FILE: \${{ steps.cfg.outputs.fragment }}
+          LOCALVERSION: \${{ steps.cfg.outputs.localver }}
+          DEFCONFIG: \${{ inputs.defconfig }}
+          KSU_METHOD: \${{ steps.cfg.outputs.ksu_method }}
+          JOBS: \${{ steps.cfg.outputs.jobs }}
         run: |
           export KERNEL_DIR="$(pwd)/kernel-src"
           export OUT_DIR="$(pwd)/out"
           export TOOLCHAIN_DIR="$(pwd)/toolchain/clang"
-          export FRAGMENT_FILE="$(pwd)/kernel/arch/arm64/configs/vendor/advan_x1_gki.fragment"
-          export DEFCONFIG="\${{ inputs.defconfig }}"
-          export KSU_METHOD="\${{ inputs.ksu_method }}"
-          export JOBS="\${{ inputs.build_jobs || '4' }}"
           bash kernel/build.sh
 
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: advan-x1-build-log-\${{ inputs.kernel_branch }}
+          name: advan-x1-build-log-\${{ inputs.preset }}-\${{ inputs.kernel_branch }}
           if-no-files-found: ignore
           path: |
             out/build.log
             out/.config
+            kernel/arch/arm64/configs/vendor/advan_x1_active.fragment
           retention-days: 7
 
-      - name: Package AnyKernel3 artifact
+      - name: Package AnyKernel3 & Runtime Tweak Module
+        env:
+          PRESET: \${{ inputs.preset }}
+          BRANCH: \${{ inputs.kernel_branch }}
+          TCP: \${{ steps.cfg.outputs.tcp }}
+          QDISC: \${{ steps.cfg.outputs.qdisc }}
+          ZRAM: \${{ steps.cfg.outputs.zram }}
+          IO_SCHED: \${{ steps.cfg.outputs.io_sched }}
+          SWAPPINESS: \${{ steps.cfg.outputs.swappiness }}
+          VFS_PRESSURE: \${{ steps.cfg.outputs.vfs_pressure }}
+          LOCALVER: \${{ steps.cfg.outputs.localver }}
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
-          cp kernel/anykernel/anykernel.sh AnyKernel3/anykernel.sh
+          sed "s|kernel.string=.*|kernel.string=Advan X1 Helio G100 \${LOCALVER}|" kernel/anykernel/anykernel.sh > AnyKernel3/anykernel.sh
           if [ -f out/arch/arm64/boot/Image.gz ]; then
             cp out/arch/arm64/boot/Image.gz AnyKernel3/
           else
             cp out/arch/arm64/boot/Image AnyKernel3/
           fi
-          cd AnyKernel3
-          zip -r9 "../AdvanX1-HelioG100-\${{ inputs.kernel_branch }}.zip" . -x ".git*" "README.md"
+          (
+            cd AnyKernel3
+            zip -r9 "../AdvanX1-\${PRESET}-\${BRANCH}.zip" . -x ".git*" "README.md"
+          )
 
-      - name: Upload kernel artifact
+          mkdir -p runtime-mod
+          cat > runtime-mod/module.prop <<EOF
+          id=advan_x1_g100_tweak
+          name=Advan X1 Helio G100 Runtime Tweak (\${PRESET})
+          version=v1.0.0
+          versionCode=100
+          author=ilfaraketik1
+          description=sysctl swappiness=\${SWAPPINESS}, vfs=\${VFS_PRESSURE}, TCP \${TCP}+\${QDISC}, ZRAM \${ZRAM}, I/O \${IO_SCHED}
+          EOF
+          cp kernel/magisk-ksu-module/post-fs-data.sh runtime-mod/post-fs-data.sh
+          cp kernel/magisk-ksu-module/service.sh runtime-mod/service.sh
+          sed -i \\
+            -e "s|swappiness \\"[0-9]*\\"|swappiness \\"\${SWAPPINESS}\\"|g" \\
+            -e "s|vfs_cache_pressure \\"[0-9]*\\"|vfs_cache_pressure \\"\${VFS_PRESSURE}\\"|g" \\
+            -e "s|\\"bbr\\"|\\"\${TCP}\\"|g" \\
+            -e "s|\\"fq\\"|\\"\${QDISC}\\"|g" \\
+            -e "s|\\"mq-deadline\\"|\\"\${IO_SCHED}\\"|g" \\
+            -e "s|\\"lz4\\"|\\"\${ZRAM}\\"|g" \\
+            runtime-mod/post-fs-data.sh runtime-mod/service.sh
+          (
+            cd runtime-mod
+            zip -r9 "../AdvanX1-RuntimeTweak-\${PRESET}.zip" .
+          )
+
+      - name: Upload kernel & module artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: advan-x1-kernel-\${{ inputs.kernel_branch }}
+          name: advan-x1-\${{ inputs.preset }}-\${{ inputs.kernel_branch }}
           path: |
-            AdvanX1-HelioG100-*.zip
+            AdvanX1-*.zip
             out/arch/arm64/boot/Image*
             out/.config
+            kernel/arch/arm64/configs/vendor/advan_x1_active.fragment
           retention-days: 14
 `;
 }
@@ -871,179 +1240,19 @@ Pilih branch Android Common Kernel (\`https://android.googlesource.com/kernel/co
 `;
 }
 
-const PRESET_META: Record<
-  string,
-  { workflowFile: string; localVersion: string; zipPrefix: string }
-> = {
-  'daily-gaming': {
-    workflowFile: 'build-daily-gaming.yml',
-    localVersion: '-AdvanX1-DailyGaming',
-    zipPrefix: 'AdvanX1-DailyGaming',
-  },
-  'esports-120': {
-    workflowFile: 'build-esports-120hz.yml',
-    localVersion: '-AdvanX1-Esports120Hz',
-    zipPrefix: 'AdvanX1-Esports120Hz',
-  },
-  battery: {
-    workflowFile: 'build-battery-saver.yml',
-    localVersion: '-AdvanX1-Battery',
-    zipPrefix: 'AdvanX1-Battery',
-  },
-  'minimal-kmi': {
-    workflowFile: 'build-minimal-kmi.yml',
-    localVersion: '-AdvanX1-MinimalKMI',
-    zipPrefix: 'AdvanX1-MinimalKMI',
-  },
+const PRESET_LOCAL_VERSION: Record<string, string> = {
+  'daily-gaming': '-AdvanX1-DailyGaming',
+  'esports-120': '-AdvanX1-Esports120Hz',
+  battery: '-AdvanX1-Battery',
+  'minimal-kmi': '-AdvanX1-MinimalKMI',
 };
 
-export function generatePresetWorkflowYaml(
-  presetId: string,
-  presetLabel: string,
-  presetConfig: KernelConfig
-): string {
-  const meta = PRESET_META[presetId] ?? {
-    workflowFile: `build-${presetId}.yml`,
-    localVersion: `-AdvanX1-${presetId}`,
-    zipPrefix: `AdvanX1-${presetId}`,
-  };
-  const clang = getClangRepoInfo(presetConfig.clangVersion);
-  const ksu = getKsuRepoInfo(presetConfig.ksuFork);
-  const ksuStep =
-    presetConfig.ksuMethod !== 'off'
-      ? `
-      - name: Setup ${ksu.name} (${presetConfig.ksuMethod === 'kprobes' ? 'Kprobes' : 'Manual Hook'})
-        run: |
-          cd kernel-src
-          curl -LSs "${ksu.setupUrl}" | bash -s ${ksu.ref}
-`
-      : '';
-
-  return `name: Build Preset - ${presetLabel}
-
-on:
-  workflow_dispatch:
-    inputs:
-      kernel_source_url:
-        description: 'URL Git Android Common Kernel (ACK)'
-        required: true
-        default: '${presetConfig.sourceBranch === 'linux-5.10.y' ? 'https://android.googlesource.com/kernel/common' : presetConfig.customSourceUrl}'
-      kernel_branch:
-        description: 'Branch kernel (harus cocok dengan uname -r Advan X1)'
-        required: true
-        default: '${presetConfig.sourceBranch === 'linux-5.10.y' ? 'android12-5.10' : presetConfig.sourceBranch}'
-      build_jobs:
-        description: 'Jumlah thread make'
-        required: false
-        default: '4'
-
-jobs:
-  build:
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Checkout Advan-x1 config repo
-        uses: actions/checkout@v4
-
-      - name: Maximize disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          df -h
-
-      - name: Install build dependencies & cross-compilers
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \\
-            bc binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \\
-            bison build-essential bzip2 ccache cpio curl \\
-            device-tree-compiler flex g++ gcc \\
-            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \\
-            git gzip kmod libdw-dev libelf-dev libncurses-dev \\
-            libssl-dev lz4 make openssl pahole pkg-config \\
-            python-is-python3 python3 rsync swig tar unzip \\
-            xz-utils zip zlib1g-dev zstd
-
-      - name: Download AOSP Clang ${presetConfig.clangVersion}
-        run: |
-          mkdir -p toolchain/clang
-          curl -sSL "${clang.url}" | tar -xz -C toolchain/clang
-          toolchain/clang/bin/clang --version
-
-      - name: Clone kernel source
-        run: |
-          git clone --depth=1 -b "\${{ inputs.kernel_branch }}" \\
-            "\${{ inputs.kernel_source_url }}" kernel-src
-${ksuStep}
-      - name: Build ${presetLabel} kernel
-        run: |
-          export KERNEL_DIR="$(pwd)/kernel-src"
-          export OUT_DIR="$(pwd)/out"
-          export TOOLCHAIN_DIR="$(pwd)/toolchain/clang"
-          export FRAGMENT_FILE="$(pwd)/kernel/arch/arm64/configs/vendor/presets/${presetId}.fragment"
-          export LOCALVERSION="${meta.localVersion}"
-          export DEFCONFIG="gki_defconfig"
-          export KSU_METHOD="${presetConfig.ksuMethod}"
-          export JOBS="\${{ inputs.build_jobs || '4' }}"
-          bash kernel/build.sh
-
-      - name: Upload build log on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: advan-x1-${presetId}-build-log-\${{ inputs.kernel_branch }}
-          if-no-files-found: ignore
-          path: |
-            out/build.log
-            out/.config
-          retention-days: 7
-
-      - name: Package AnyKernel3 artifact
-        run: |
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
-          cp kernel/anykernel/anykernel.sh AnyKernel3/anykernel.sh
-          if [ -f out/arch/arm64/boot/Image.gz ]; then
-            cp out/arch/arm64/boot/Image.gz AnyKernel3/
-          else
-            cp out/arch/arm64/boot/Image AnyKernel3/
-          fi
-          cd AnyKernel3
-          zip -r9 "../${meta.zipPrefix}-\${{ inputs.kernel_branch }}.zip" . -x ".git*" "README.md"
-
-      - name: Upload kernel artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: advan-x1-${presetId}-\${{ inputs.kernel_branch }}
-          path: |
-            ${meta.zipPrefix}-*.zip
-            out/arch/arm64/boot/Image*
-            out/.config
-          retention-days: 14
-`;
-}
-
 export function generateAllFiles(config: KernelConfig, profiles: AppProfile[]): GeneratedFile[] {
-  const presetWorkflowFiles: GeneratedFile[] = PRESET_CONFIGS.map((preset) => {
-    const meta = PRESET_META[preset.id];
-    const merged: KernelConfig = {
-      ...config,
-      ...preset.config,
-      localVersion: meta?.localVersion ?? config.localVersion,
-    };
-    return {
-      id: `workflow-${preset.id}`,
-      path: `.github/workflows/${meta?.workflowFile ?? `build-${preset.id}.yml`}`,
-      filename: meta?.workflowFile ?? `build-${preset.id}.yml`,
-      description: `Workflow GitHub Actions preset ${preset.label}.`,
-      language: 'yaml',
-      content: generatePresetWorkflowYaml(preset.id, preset.label, merged),
-    };
-  });
-
   const presetFragmentFiles: GeneratedFile[] = PRESET_CONFIGS.map((preset) => {
-    const meta = PRESET_META[preset.id];
     const merged: KernelConfig = {
       ...config,
       ...preset.config,
-      localVersion: meta?.localVersion ?? config.localVersion,
+      localVersion: PRESET_LOCAL_VERSION[preset.id] ?? config.localVersion,
     };
     return {
       id: `fragment-${preset.id}`,
@@ -1076,11 +1285,10 @@ export function generateAllFiles(config: KernelConfig, profiles: AppProfile[]): 
       id: 'workflow',
       path: '.github/workflows/build-kernel.yml',
       filename: 'build-kernel.yml',
-      description: 'GitHub Actions workflow utama dengan pilihan preset dropdown.',
+      description: 'Satu workflow All-in-One dengan 18 opsi input lengkap (preset + custom).',
       language: 'yaml',
       content: generateWorkflowYaml(config),
     },
-    ...presetWorkflowFiles,
     ...presetFragmentFiles,
     {
       id: 'postfs',
