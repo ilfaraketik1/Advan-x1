@@ -1,0 +1,5 @@
+{
+  "name": "Advan X1 Kernel Kit",
+  "description": "Studio konfigurasi, skrip kompilasi Clang LLVM, GitHub Actions workflow, dan modul runtime KernelSU/Magisk untuk kernel GKI 5.10 Advan X1 (MediaTek Helio G100 / MT6789).",
+  "requestFramePermissions": []
+}

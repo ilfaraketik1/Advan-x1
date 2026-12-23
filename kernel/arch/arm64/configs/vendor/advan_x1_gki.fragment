@@ -1,0 +1,57 @@
+# Advan X1 (MediaTek Helio G100 / MT6789) - GKI Config Fragment
+# Target branch : android12-5.10 (sesuaikan dengan hasil `adb shell uname -r`)
+# Compiler      : AOSP Clang 17.0.2 (LLVM=1 LLVM_IAS=1)
+# Letakkan di   : arch/arm64/configs/vendor/advan_x1_gki.fragment
+
+# Identitas kernel
+CONFIG_LOCALVERSION="-AdvanX1-G100-GKI"
+# CONFIG_LOCALVERSION_AUTO is not set
+
+# Optimasi Compiler & LTO (Wajib untuk GKI agar ringan & stabil)
+CONFIG_LTO_CLANG=y
+CONFIG_LTO_CLANG_FULL=y
+# CONFIG_LTO_CLANG_THIN is not set
+# CONFIG_THINLTO is not set
+
+# Timer Frequency (Seimbang untuk layar 120Hz & baterai 5000mAh)
+CONFIG_HZ_250=y
+# CONFIG_HZ_300 is not set
+# CONFIG_HZ_1000 is not set
+CONFIG_HZ=250
+
+# Scheduler EAS + Utilization Clamping (2x Cortex-A76 + 6x Cortex-A55)
+CONFIG_ENERGY_MODEL=y
+CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
+CONFIG_UCLAMP_TASK=y
+CONFIG_UCLAMP_TASK_GROUP=y
+CONFIG_UCLAMP_BUCKETS_COUNT=20
+
+# Jaringan & Gaming Ping Stabil
+CONFIG_TCP_CONG_ADVANCED=y
+CONFIG_TCP_CONG_BBR=y
+CONFIG_DEFAULT_BBR=y
+CONFIG_DEFAULT_TCP_CONG="bbr"
+CONFIG_NET_SCH_FQ=y
+
+# Manajemen Memori (LPDDR4X 8GB + ZRAM)
+# Catatan: Beberapa gki_defconfig membangun ZRAM sebagai module (=m).
+CONFIG_ZRAM=y
+CONFIG_CRYPTO_LZ4=y
+CONFIG_LZ4_COMPRESS=y
+CONFIG_LZ4_DECOMPRESS=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+# CONFIG_ZRAM_DEF_COMP_ZSTD is not set
+CONFIG_ZRAM_DEF_COMP="lz4"
+CONFIG_CRYPTO_ZSTD=y
+CONFIG_ZSTD_COMPRESS=y
+CONFIG_ZSTD_DECOMPRESS=y
+
+# I/O Scheduler (Optimal untuk storage UFS 2.2 Advan X1)
+CONFIG_MQ_IOSCHED_DEADLINE=y
+CONFIG_IOSCHED_BFQ=y
+
+# KernelSU (KernelSU-Next - mode Kprobes, KMI-safe)
+CONFIG_KSU=y
+CONFIG_KPROBES=y
+CONFIG_HAVE_KPROBES=y
+CONFIG_KPROBE_EVENTS=y

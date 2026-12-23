@@ -1,0 +1,6 @@
+id=advan_x1_g100_tweak
+name=Advan X1 Helio G100 Runtime Tweak
+version=v1.0.0
+versionCode=100
+author=ilfaraketik1
+description=Tweak sysctl, TCP BBR+FQ, ZRAM LZ4/ZSTD, dan I/O mq-deadline untuk Advan X1 (MT6789)
