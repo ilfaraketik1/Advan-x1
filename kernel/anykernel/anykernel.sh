@@ -10,8 +10,9 @@ do.cleanuponabort=0
 device.name1=X1
 device.name2=AdvanX1
 device.name3=advan_x1
-supported.versions=14
+supported.versions=
 supported.patchlevels=
+supported.vendorpatchlevels=
 '; }
 
 block=auto;

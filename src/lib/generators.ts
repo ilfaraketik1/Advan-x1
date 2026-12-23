@@ -649,8 +649,9 @@ do.cleanuponabort=0
 device.name1=X1
 device.name2=AdvanX1
 device.name3=advan_x1
-supported.versions=14
+supported.versions=
 supported.patchlevels=
+supported.vendorpatchlevels=
 '; }
 
 block=auto;
@@ -824,6 +825,8 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
+    permissions:
+      contents: write
     steps:
       - name: Checkout Advan-x1 config repo
         uses: actions/checkout@v4
@@ -1169,16 +1172,53 @@ jobs:
             zip -r9 "../AdvanX1-RuntimeTweak-\${PRESET}.zip" .
           )
 
-      - name: Upload kernel & module artifacts
+          mkdir -p release-assets
+          cp "AdvanX1-\${PRESET}-\${BRANCH}.zip" release-assets/
+          cp "AdvanX1-RuntimeTweak-\${PRESET}.zip" release-assets/
+          [ -f out/arch/arm64/boot/Image.gz ] && cp out/arch/arm64/boot/Image.gz release-assets/
+          [ -f out/.config ] && cp out/.config release-assets/kernel.config
+          [ -f kernel/arch/arm64/configs/vendor/advan_x1_active.fragment ] && cp kernel/arch/arm64/configs/vendor/advan_x1_active.fragment release-assets/
+
+      - name: Upload AnyKernel3 zip (terpisah)
         uses: actions/upload-artifact@v4
         with:
-          name: advan-x1-\${{ inputs.preset }}-\${{ inputs.kernel_branch }}
-          path: |
-            AdvanX1-*.zip
-            out/arch/arm64/boot/Image*
-            out/.config
-            kernel/arch/arm64/configs/vendor/advan_x1_active.fragment
+          name: AnyKernel3-\${{ inputs.preset }}-\${{ inputs.kernel_branch }}
+          path: AdvanX1-\${{ inputs.preset }}-\${{ inputs.kernel_branch }}.zip
           retention-days: 14
+
+      - name: Upload Runtime Tweak Module (terpisah)
+        uses: actions/upload-artifact@v4
+        with:
+          name: RuntimeTweak-\${{ inputs.preset }}
+          path: AdvanX1-RuntimeTweak-\${{ inputs.preset }}.zip
+          retention-days: 14
+
+      - name: Upload Image.gz saja (terpisah)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Image-gz-\${{ inputs.preset }}-\${{ inputs.kernel_branch }}
+          if-no-files-found: ignore
+          path: out/arch/arm64/boot/Image.gz
+          retention-days: 14
+
+      - name: Upload config & fragment (terpisah)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Config-\${{ inputs.preset }}-\${{ inputs.kernel_branch }}
+          if-no-files-found: ignore
+          path: |
+            release-assets/kernel.config
+            release-assets/advan_x1_active.fragment
+          retention-days: 14
+
+      - name: Publish direct files to GitHub Releases (tanpa wrapper zip)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-\${{ github.run_number }}-\${{ inputs.preset }}
+          name: Advan X1 \${{ inputs.preset }} (\${{ inputs.kernel_branch }}) #\${{ github.run_number }}
+          files: |
+            release-assets/*
+          fail_on_unmatched_files: false
 `;
 }
 

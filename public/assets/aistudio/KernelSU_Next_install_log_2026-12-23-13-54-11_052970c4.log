@@ -1,0 +1,28 @@
+progress 1.34 25
+
+Archive:  /data/user/0/sqtxnt.xhdydg.fgzsgq/cache/anykernel3_20261223_135352/anykernel_20261223_135352.zip
+inflating: tools/fec
+inflating: tools/httools_static
+inflating: META-INF/com/google/android/updater-script
+inflating: META-INF/com/google/android/update-binary
+inflating: LICENSE
+inflating: modules/system/lib/modules/placeholder
+inflating: ramdisk/placeholder
+inflating: tools/snapshotupdater_static
+inflating: tools/magiskpolicy
+inflating: tools/ak3-core.sh
+inflating: anykernel.sh
+inflating: tools/magiskboot
+inflating: tools/busybox
+inflating: tools/lptools_static
+inflating: patch/placeholder
+inflating: Image.gz
+Advan X1 Helio G100 -AdvanX1-DailyGaming
+
+AnyKernel3 by osm0sis @ xda-developers
+
+AK_BASE_VERSION=20261027
+
+Checking Android version...
+
+Unsupported Android version. Aborting...
