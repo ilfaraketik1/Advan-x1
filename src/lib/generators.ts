@@ -828,27 +828,33 @@ jobs:
       - name: Checkout Advan-x1 config repo
         uses: actions/checkout@v4
 
-      - name: Maximize disk space & add swap (cegah exit code 143 / OOM)
+      - name: Maximize disk space & add swap (cegah exit code 143 / OOM saat LTO vmlinux.o)
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \\
             /opt/hostedtoolcache/CodeQL /usr/share/swift || true
           sudo apt-get clean || true
           FREE_GB=$(df -BG / | awk 'NR==2 {gsub("G","",$4); print $4}')
           echo "[INFO] Sisa ruang disk: \${FREE_GB}G"
-          if [ "$FREE_GB" -ge 45 ]; then
-            SWAP_GB=12
+          if [ "$FREE_GB" -ge 60 ]; then
+            SWAP_GB=24
+          elif [ "$FREE_GB" -ge 45 ]; then
+            SWAP_GB=16
           elif [ "$FREE_GB" -ge 34 ]; then
-            SWAP_GB=8
+            SWAP_GB=12
           else
             SWAP_GB=4
           fi
-          echo "[INFO] Membuat swapfile \${SWAP_GB}G untuk mencegah SIGTERM/OOM saat LTO..."
-          sudo fallocate -l "\${SWAP_GB}G" /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1G count="$SWAP_GB" status=none
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          SWAP_FILE="/swapfile_kernel"
+          sudo swapoff "$SWAP_FILE" 2>/dev/null || true
+          sudo rm -f "$SWAP_FILE"
+          echo "[INFO] Menambahkan swapfile tambahan \${SWAP_GB}G di $SWAP_FILE untuk LTO vmlinux.o..."
+          sudo fallocate -l "\${SWAP_GB}G" "$SWAP_FILE" || sudo dd if=/dev/zero of="$SWAP_FILE" bs=1G count="$SWAP_GB" status=none
+          sudo chmod 600 "$SWAP_FILE"
+          sudo mkswap "$SWAP_FILE"
+          sudo swapon "$SWAP_FILE"
           sudo sysctl -w vm.swappiness=20 || true
           free -h
+          swapon --show || true
           df -h
 
       - name: Install build dependencies & cross-compilers
