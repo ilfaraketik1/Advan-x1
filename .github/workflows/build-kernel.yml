@@ -3,6 +3,17 @@ name: Build Advan X1 Kernel (GKI)
 on:
   workflow_dispatch:
     inputs:
+      preset:
+        description: 'Preset konfigurasi Advan X1'
+        required: true
+        type: choice
+        default: 'daily-gaming'
+        options:
+          - daily-gaming
+          - esports-120
+          - battery
+          - minimal-kmi
+          - custom
       kernel_source_url:
         description: 'URL Git Android Common Kernel (ACK) atau repo sumber OEM'
         required: true
@@ -18,7 +29,16 @@ on:
       ksu_method:
         description: 'Integrasi KernelSU (off / kprobes / manual)'
         required: true
+        type: choice
         default: 'kprobes'
+        options:
+          - kprobes
+          - manual
+          - 'off'
+      build_jobs:
+        description: 'Jumlah thread make (isi 1 jika ingin melacak error secara berurutan)'
+        required: false
+        default: '4'
 
 jobs:
   build:
@@ -32,13 +52,18 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h
 
-      - name: Install build dependencies
+      - name: Install build dependencies & cross-compilers
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache cpio curl flex \
-            git kmod libelf-dev libncurses-dev libssl-dev \
-            lz4 pahole python3 rsync unzip xz-utils zip zstd
+            bc binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \
+            bison build-essential bzip2 ccache cpio curl \
+            device-tree-compiler flex g++ gcc \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            git gzip kmod libdw-dev libelf-dev libncurses-dev \
+            libssl-dev lz4 make openssl pahole pkg-config \
+            python-is-python3 python3 rsync swig tar unzip \
+            xz-utils zip zlib1g-dev zstd
 
       - name: Download AOSP Clang 17.0.2
         run: |
@@ -46,13 +71,33 @@ jobs:
           curl -sSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-14.0.0_r1/clang-r487747c.tar.gz" | tar -xz -C toolchain/clang
           toolchain/clang/bin/clang --version
 
+      - name: Resolve preset configuration
+        id: preset
+        run: |
+          PRESET="${{ inputs.preset }}"
+          KSU="${{ inputs.ksu_method }}"
+          if [ "$PRESET" = "custom" ]; then
+            FRAGMENT="$(pwd)/kernel/arch/arm64/configs/vendor/advan_x1_gki.fragment"
+            LOCALVER="-AdvanX1-G100-GKI"
+          else
+            FRAGMENT="$(pwd)/kernel/arch/arm64/configs/vendor/presets/${PRESET}.fragment"
+            LOCALVER="-AdvanX1-${PRESET}"
+            if [ "$PRESET" = "minimal-kmi" ]; then
+              KSU="off"
+            fi
+          fi
+          echo "fragment=$FRAGMENT" >> "$GITHUB_OUTPUT"
+          echo "localver=$LOCALVER" >> "$GITHUB_OUTPUT"
+          echo "ksu_method=$KSU" >> "$GITHUB_OUTPUT"
+          echo "[INFO] Preset: $PRESET | Fragment: $FRAGMENT | KSU: $KSU"
+
       - name: Clone kernel source
         run: |
           git clone --depth=1 -b "${{ inputs.kernel_branch }}" \
             "${{ inputs.kernel_source_url }}" kernel-src
 
       - name: Optional KernelSU setup
-        if: inputs.ksu_method != 'off'
+        if: steps.preset.outputs.ksu_method != 'off'
         run: |
           cd kernel-src
           curl -LSs "https://raw.githubusercontent.com/rifsxd/KernelSU-Next/next/kernel/setup.sh" | bash -s next
@@ -62,10 +107,23 @@ jobs:
           export KERNEL_DIR="$(pwd)/kernel-src"
           export OUT_DIR="$(pwd)/out"
           export TOOLCHAIN_DIR="$(pwd)/toolchain/clang"
-          export FRAGMENT_FILE="$(pwd)/kernel/arch/arm64/configs/vendor/advan_x1_gki.fragment"
+          export FRAGMENT_FILE="${{ steps.preset.outputs.fragment }}"
+          export LOCALVERSION="${{ steps.preset.outputs.localver }}"
           export DEFCONFIG="${{ inputs.defconfig }}"
-          export KSU_METHOD="${{ inputs.ksu_method }}"
+          export KSU_METHOD="${{ steps.preset.outputs.ksu_method }}"
+          export JOBS="${{ inputs.build_jobs || '4' }}"
           bash kernel/build.sh
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: advan-x1-build-log-${{ inputs.preset }}-${{ inputs.kernel_branch }}
+          if-no-files-found: ignore
+          path: |
+            out/build.log
+            out/.config
+          retention-days: 7
 
       - name: Package AnyKernel3 artifact
         run: |
@@ -77,14 +135,14 @@ jobs:
             cp out/arch/arm64/boot/Image AnyKernel3/
           fi
           cd AnyKernel3
-          zip -r9 "../AdvanX1-HelioG100-${{ inputs.kernel_branch }}.zip" . -x ".git*" "README.md"
+          zip -r9 "../AdvanX1-${{ inputs.preset }}-${{ inputs.kernel_branch }}.zip" . -x ".git*" "README.md"
 
       - name: Upload kernel artifact
         uses: actions/upload-artifact@v4
         with:
-          name: advan-x1-kernel-${{ inputs.kernel_branch }}
+          name: advan-x1-${{ inputs.preset }}-${{ inputs.kernel_branch }}
           path: |
-            AdvanX1-HelioG100-*.zip
+            AdvanX1-*.zip
             out/arch/arm64/boot/Image*
             out/.config
           retention-days: 14

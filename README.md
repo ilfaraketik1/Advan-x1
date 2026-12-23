@@ -12,7 +12,12 @@ Branch `linux-5.10.y` di `kernel.org` adalah Linux mainline standar tanpa patch 
 - `kernel/build.sh` — Skrip kompilasi menggunakan AOSP Clang 17.0.2 (`LLVM=1 LLVM_IAS=1`).
 - `kernel/anykernel/anykernel.sh` — Template paket flashable AnyKernel3.
 - `kernel/magisk-ksu-module/` — Modul runtime KernelSU/Magisk (`module.prop`, `post-fs-data.sh`, `service.sh`).
-- `.github/workflows/build-kernel.yml` — Workflow GitHub Actions untuk kompilasi cloud (`workflow_dispatch`).
+- `.github/workflows/build-kernel.yml` — Workflow utama dengan pilihan dropdown preset (`daily-gaming`, `esports-120`, `battery`, `minimal-kmi`, `custom`).
+- `.github/workflows/build-daily-gaming.yml` — Workflow khusus preset **Daily + Gaming** (HZ 250, ZRAM LZ4, BBR + FQ, `mq-deadline`, KernelSU Kprobes).
+- `.github/workflows/build-esports-120hz.yml` — Workflow khusus preset **Esports 120Hz** (HZ 300, ZRAM LZ4, BBR + FQ, `mq-deadline`, KernelSU Kprobes).
+- `.github/workflows/build-battery-saver.yml` — Workflow khusus preset **Hemat Baterai** (HZ 250, ZRAM ZSTD, BBR + `fq_codel`, BFQ, KernelSU Kprobes).
+- `.github/workflows/build-minimal-kmi.yml` — Workflow khusus preset **Minimal KMI-Safe** (HZ 250, ZRAM LZ4, `mq-deadline`, tanpa KernelSU & tanpa BFQ).
+- `kernel/arch/arm64/configs/vendor/presets/` — Fragment konfigurasi terpisah untuk tiap preset.
 - `src/` — Aplikasi web konfigurator **Advan X1 Kernel Kit** (unduh paket ZIP kustom, audit KMI, editor profil per-app gaming).
 
 ## Menjalankan Konfigurator Lokal

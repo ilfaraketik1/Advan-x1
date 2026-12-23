@@ -1,4 +1,10 @@
-import type { AppProfile, AuditItem, GeneratedFile, KernelConfig } from '../types/kernel';
+import {
+  PRESET_CONFIGS,
+  type AppProfile,
+  type AuditItem,
+  type GeneratedFile,
+  type KernelConfig,
+} from '../types/kernel';
 
 export function getClangRepoInfo(version: KernelConfig['clangVersion']) {
   if (version === '14.0.7') {
@@ -395,6 +401,8 @@ MAKE_ARGS=(
   SUBARCH="$SUBARCH"
   LLVM=1
   LLVM_IAS=1
+  HOSTCC=gcc
+  HOSTCXX=g++
   CC=clang
   LD=ld.lld
   AR=llvm-ar
@@ -402,30 +410,66 @@ MAKE_ARGS=(
   OBJCOPY=llvm-objcopy
   OBJDUMP=llvm-objdump
   STRIP=llvm-strip
+  CROSS_COMPILE=aarch64-linux-gnu-
+  CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+  CLANG_TRIPLE=aarch64-linux-gnu-
+  KCFLAGS="-Wno-error"
   LOCALVERSION="$LOCALVERSION"
   -j"$JOBS"
 )
 
+mkdir -p "$OUT_DIR"
+BUILD_LOG="$OUT_DIR/build.log"
+: > "$BUILD_LOG"
+
+print_error_summary() {
+  echo ""
+  echo "=================================================================="
+  echo "[ERROR] Build gagal! Baris error utama dari $BUILD_LOG:"
+  echo "=================================================================="
+  grep -nE "error:|fatal error:|undefined reference|not found|No rule to make target|FAILED:" "$BUILD_LOG" | head -n 60 || true
+  echo "=================================================================="
+  tail -n 60 "$BUILD_LOG" || true
+  echo "=================================================================="
+}
+
 echo "[STEP 1/3] Membuat defconfig ($DEFCONFIG)..."
-make "\${MAKE_ARGS[@]}" "$DEFCONFIG"
+if ! make "\${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee -a "$BUILD_LOG"; then
+  print_error_summary
+  exit 1
+fi
 
 if [ -f "$KERNEL_DIR/arch/arm64/configs/vendor/advan_x1_gki.fragment" ]; then
   echo "[STEP 2/3] Menggabungkan fragment Advan X1..."
-  (
+  if ! (
     cd "$KERNEL_DIR"
     scripts/kconfig/merge_config.sh -m -O "$OUT_DIR" \\
       "$OUT_DIR/.config" \\
       arch/arm64/configs/vendor/advan_x1_gki.fragment
-  )
-  make "\${MAKE_ARGS[@]}" olddefconfig
+  ) 2>&1 | tee -a "$BUILD_LOG"; then
+    print_error_summary
+    exit 1
+  fi
+
+  if [ -x "$KERNEL_DIR/scripts/config" ]; then
+    "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --disable WERROR || true
+  fi
+
+  if ! make "\${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a "$BUILD_LOG"; then
+    print_error_summary
+    exit 1
+  fi
 fi
 
 # Cek KMI simbol sensitif (peringatan jika CONFIG_LTO_CLANG_FULL / HZ berubah)
 echo "[INFO] Verifikasi parameter inti:"
 grep -E 'CONFIG_(LTO_CLANG|HZ=|UCLAMP_TASK|TCP_CONG_BBR|DEFAULT_TCP_CONG|ZRAM|MQ_IOSCHED_DEADLINE|IOSCHED_BFQ|KSU|KPROBES)=' "$OUT_DIR/.config" || true
 
-echo "[STEP 3/3] Kompilasi Image.gz (Helio G100 / arm64)..."
-make "\${MAKE_ARGS[@]}" Image.gz Image
+echo "[STEP 3/3] Kompilasi Image.gz (Helio G100 / arm64) dengan -j$JOBS..."
+if ! make "\${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a "$BUILD_LOG"; then
+  print_error_summary
+  exit 1
+fi
 
 ARTIFACT_IMG="$OUT_DIR/arch/arm64/boot/Image.gz"
 if [ ! -f "$ARTIFACT_IMG" ]; then
@@ -632,6 +676,10 @@ on:
         description: 'Integrasi KernelSU (off / kprobes / manual)'
         required: true
         default: '${config.ksuMethod}'
+      build_jobs:
+        description: 'Jumlah thread make (isi 1 jika ingin melacak error secara berurutan)'
+        required: false
+        default: '4'
 
 jobs:
   build:
@@ -650,13 +698,18 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h
 
-      - name: Install build dependencies
+      - name: Install build dependencies & cross-compilers
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \\
-            bc bison build-essential ccache cpio curl flex \\
-            git kmod libelf-dev libncurses-dev libssl-dev \\
-            lz4 pahole python3 rsync unzip xz-utils zip zstd
+            bc binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \\
+            bison build-essential bzip2 ccache cpio curl \\
+            device-tree-compiler flex g++ gcc \\
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \\
+            git gzip kmod libdw-dev libelf-dev libncurses-dev \\
+            libssl-dev lz4 make openssl pahole pkg-config \\
+            python-is-python3 python3 rsync swig tar unzip \\
+            xz-utils zip zlib1g-dev zstd
 
       - name: Download AOSP Clang ${config.clangVersion}
         run: |
@@ -683,7 +736,19 @@ jobs:
           export FRAGMENT_FILE="$(pwd)/kernel/arch/arm64/configs/vendor/advan_x1_gki.fragment"
           export DEFCONFIG="\${{ inputs.defconfig }}"
           export KSU_METHOD="\${{ inputs.ksu_method }}"
+          export JOBS="\${{ inputs.build_jobs || '4' }}"
           bash kernel/build.sh
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: advan-x1-build-log-\${{ inputs.kernel_branch }}
+          if-no-files-found: ignore
+          path: |
+            out/build.log
+            out/.config
+          retention-days: 7
 
       - name: Package AnyKernel3 artifact
         run: |
@@ -806,7 +871,190 @@ Pilih branch Android Common Kernel (\`https://android.googlesource.com/kernel/co
 `;
 }
 
+const PRESET_META: Record<
+  string,
+  { workflowFile: string; localVersion: string; zipPrefix: string }
+> = {
+  'daily-gaming': {
+    workflowFile: 'build-daily-gaming.yml',
+    localVersion: '-AdvanX1-DailyGaming',
+    zipPrefix: 'AdvanX1-DailyGaming',
+  },
+  'esports-120': {
+    workflowFile: 'build-esports-120hz.yml',
+    localVersion: '-AdvanX1-Esports120Hz',
+    zipPrefix: 'AdvanX1-Esports120Hz',
+  },
+  battery: {
+    workflowFile: 'build-battery-saver.yml',
+    localVersion: '-AdvanX1-Battery',
+    zipPrefix: 'AdvanX1-Battery',
+  },
+  'minimal-kmi': {
+    workflowFile: 'build-minimal-kmi.yml',
+    localVersion: '-AdvanX1-MinimalKMI',
+    zipPrefix: 'AdvanX1-MinimalKMI',
+  },
+};
+
+export function generatePresetWorkflowYaml(
+  presetId: string,
+  presetLabel: string,
+  presetConfig: KernelConfig
+): string {
+  const meta = PRESET_META[presetId] ?? {
+    workflowFile: `build-${presetId}.yml`,
+    localVersion: `-AdvanX1-${presetId}`,
+    zipPrefix: `AdvanX1-${presetId}`,
+  };
+  const clang = getClangRepoInfo(presetConfig.clangVersion);
+  const ksu = getKsuRepoInfo(presetConfig.ksuFork);
+  const ksuStep =
+    presetConfig.ksuMethod !== 'off'
+      ? `
+      - name: Setup ${ksu.name} (${presetConfig.ksuMethod === 'kprobes' ? 'Kprobes' : 'Manual Hook'})
+        run: |
+          cd kernel-src
+          curl -LSs "${ksu.setupUrl}" | bash -s ${ksu.ref}
+`
+      : '';
+
+  return `name: Build Preset - ${presetLabel}
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_source_url:
+        description: 'URL Git Android Common Kernel (ACK)'
+        required: true
+        default: '${presetConfig.sourceBranch === 'linux-5.10.y' ? 'https://android.googlesource.com/kernel/common' : presetConfig.customSourceUrl}'
+      kernel_branch:
+        description: 'Branch kernel (harus cocok dengan uname -r Advan X1)'
+        required: true
+        default: '${presetConfig.sourceBranch === 'linux-5.10.y' ? 'android12-5.10' : presetConfig.sourceBranch}'
+      build_jobs:
+        description: 'Jumlah thread make'
+        required: false
+        default: '4'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Advan-x1 config repo
+        uses: actions/checkout@v4
+
+      - name: Maximize disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h
+
+      - name: Install build dependencies & cross-compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \\
+            bc binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \\
+            bison build-essential bzip2 ccache cpio curl \\
+            device-tree-compiler flex g++ gcc \\
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \\
+            git gzip kmod libdw-dev libelf-dev libncurses-dev \\
+            libssl-dev lz4 make openssl pahole pkg-config \\
+            python-is-python3 python3 rsync swig tar unzip \\
+            xz-utils zip zlib1g-dev zstd
+
+      - name: Download AOSP Clang ${presetConfig.clangVersion}
+        run: |
+          mkdir -p toolchain/clang
+          curl -sSL "${clang.url}" | tar -xz -C toolchain/clang
+          toolchain/clang/bin/clang --version
+
+      - name: Clone kernel source
+        run: |
+          git clone --depth=1 -b "\${{ inputs.kernel_branch }}" \\
+            "\${{ inputs.kernel_source_url }}" kernel-src
+${ksuStep}
+      - name: Build ${presetLabel} kernel
+        run: |
+          export KERNEL_DIR="$(pwd)/kernel-src"
+          export OUT_DIR="$(pwd)/out"
+          export TOOLCHAIN_DIR="$(pwd)/toolchain/clang"
+          export FRAGMENT_FILE="$(pwd)/kernel/arch/arm64/configs/vendor/presets/${presetId}.fragment"
+          export LOCALVERSION="${meta.localVersion}"
+          export DEFCONFIG="gki_defconfig"
+          export KSU_METHOD="${presetConfig.ksuMethod}"
+          export JOBS="\${{ inputs.build_jobs || '4' }}"
+          bash kernel/build.sh
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: advan-x1-${presetId}-build-log-\${{ inputs.kernel_branch }}
+          if-no-files-found: ignore
+          path: |
+            out/build.log
+            out/.config
+          retention-days: 7
+
+      - name: Package AnyKernel3 artifact
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          cp kernel/anykernel/anykernel.sh AnyKernel3/anykernel.sh
+          if [ -f out/arch/arm64/boot/Image.gz ]; then
+            cp out/arch/arm64/boot/Image.gz AnyKernel3/
+          else
+            cp out/arch/arm64/boot/Image AnyKernel3/
+          fi
+          cd AnyKernel3
+          zip -r9 "../${meta.zipPrefix}-\${{ inputs.kernel_branch }}.zip" . -x ".git*" "README.md"
+
+      - name: Upload kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: advan-x1-${presetId}-\${{ inputs.kernel_branch }}
+          path: |
+            ${meta.zipPrefix}-*.zip
+            out/arch/arm64/boot/Image*
+            out/.config
+          retention-days: 14
+`;
+}
+
 export function generateAllFiles(config: KernelConfig, profiles: AppProfile[]): GeneratedFile[] {
+  const presetWorkflowFiles: GeneratedFile[] = PRESET_CONFIGS.map((preset) => {
+    const meta = PRESET_META[preset.id];
+    const merged: KernelConfig = {
+      ...config,
+      ...preset.config,
+      localVersion: meta?.localVersion ?? config.localVersion,
+    };
+    return {
+      id: `workflow-${preset.id}`,
+      path: `.github/workflows/${meta?.workflowFile ?? `build-${preset.id}.yml`}`,
+      filename: meta?.workflowFile ?? `build-${preset.id}.yml`,
+      description: `Workflow GitHub Actions preset ${preset.label}.`,
+      language: 'yaml',
+      content: generatePresetWorkflowYaml(preset.id, preset.label, merged),
+    };
+  });
+
+  const presetFragmentFiles: GeneratedFile[] = PRESET_CONFIGS.map((preset) => {
+    const meta = PRESET_META[preset.id];
+    const merged: KernelConfig = {
+      ...config,
+      ...preset.config,
+      localVersion: meta?.localVersion ?? config.localVersion,
+    };
+    return {
+      id: `fragment-${preset.id}`,
+      path: `kernel/arch/arm64/configs/vendor/presets/${preset.id}.fragment`,
+      filename: `${preset.id}.fragment`,
+      description: `Defconfig fragment preset ${preset.label}.`,
+      language: 'kconfig',
+      content: generateDefconfigFragment(merged),
+    };
+  });
+
   return [
     {
       id: 'defconfig',
@@ -828,10 +1076,12 @@ export function generateAllFiles(config: KernelConfig, profiles: AppProfile[]): 
       id: 'workflow',
       path: '.github/workflows/build-kernel.yml',
       filename: 'build-kernel.yml',
-      description: 'GitHub Actions workflow untuk kompilasi cloud di ubuntu-22.04.',
+      description: 'GitHub Actions workflow utama dengan pilihan preset dropdown.',
       language: 'yaml',
       content: generateWorkflowYaml(config),
     },
+    ...presetWorkflowFiles,
+    ...presetFragmentFiles,
     {
       id: 'postfs',
       path: 'kernel/magisk-ksu-module/post-fs-data.sh',

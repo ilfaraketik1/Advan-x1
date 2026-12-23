@@ -55,6 +55,8 @@ MAKE_ARGS=(
   SUBARCH="$SUBARCH"
   LLVM=1
   LLVM_IAS=1
+  HOSTCC=gcc
+  HOSTCXX=g++
   CC=clang
   LD=ld.lld
   AR=llvm-ar
@@ -62,26 +64,67 @@ MAKE_ARGS=(
   OBJCOPY=llvm-objcopy
   OBJDUMP=llvm-objdump
   STRIP=llvm-strip
+  CROSS_COMPILE=aarch64-linux-gnu-
+  CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+  CLANG_TRIPLE=aarch64-linux-gnu-
+  KCFLAGS="-Wno-error"
   LOCALVERSION="$LOCALVERSION"
   -j"$JOBS"
 )
 
+mkdir -p "$OUT_DIR"
+BUILD_LOG="$OUT_DIR/build.log"
+: > "$BUILD_LOG"
+
+print_error_summary() {
+  echo ""
+  echo "=================================================================="
+  echo "[ERROR] Build gagal! Baris error utama dari $BUILD_LOG:"
+  echo "=================================================================="
+  grep -nE "error:|fatal error:|undefined reference|not found|No rule to make target|FAILED:" "$BUILD_LOG" | head -n 60 || true
+  echo "=================================================================="
+  echo "[INFO] 60 baris terakhir dari log:"
+  tail -n 60 "$BUILD_LOG" || true
+  echo "=================================================================="
+}
+
 echo "[STEP 1/3] Membuat defconfig ($DEFCONFIG)..."
-make "${MAKE_ARGS[@]}" "$DEFCONFIG"
+if ! make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee -a "$BUILD_LOG"; then
+  print_error_summary
+  exit 1
+fi
 
 if [ -f "$KERNEL_DIR/arch/arm64/configs/vendor/advan_x1_gki.fragment" ]; then
   echo "[STEP 2/3] Menggabungkan fragment Advan X1..."
-  (
+  if ! (
     cd "$KERNEL_DIR"
     scripts/kconfig/merge_config.sh -m -O "$OUT_DIR" \
       "$OUT_DIR/.config" \
       arch/arm64/configs/vendor/advan_x1_gki.fragment
-  )
-  make "${MAKE_ARGS[@]}" olddefconfig
+  ) 2>&1 | tee -a "$BUILD_LOG"; then
+    print_error_summary
+    exit 1
+  fi
+
+  # Hindari build stop karena warning compiler baru (Clang 17 di kernel 5.10)
+  if [ -x "$KERNEL_DIR/scripts/config" ]; then
+    "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --disable WERROR || true
+  fi
+
+  if ! make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a "$BUILD_LOG"; then
+    print_error_summary
+    exit 1
+  fi
 fi
 
-echo "[STEP 3/3] Kompilasi Image.gz (Helio G100 / arm64)..."
-make "${MAKE_ARGS[@]}" Image.gz Image
+echo "[INFO] Verifikasi parameter inti:"
+grep -E 'CONFIG_(LTO_CLANG|HZ=|UCLAMP_TASK|TCP_CONG_BBR|DEFAULT_TCP_CONG|ZRAM|MQ_IOSCHED_DEADLINE|IOSCHED_BFQ|KSU|KPROBES)=' "$OUT_DIR/.config" || true
+
+echo "[STEP 3/3] Kompilasi Image.gz (Helio G100 / arm64) dengan -j$JOBS..."
+if ! make "${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a "$BUILD_LOG"; then
+  print_error_summary
+  exit 1
+fi
 
 ARTIFACT_IMG="$OUT_DIR/arch/arm64/boot/Image.gz"
 [ -f "$ARTIFACT_IMG" ] || ARTIFACT_IMG="$OUT_DIR/arch/arm64/boot/Image"
