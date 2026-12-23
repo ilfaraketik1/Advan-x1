@@ -120,10 +120,24 @@ fi
 echo "[INFO] Verifikasi parameter inti:"
 grep -E 'CONFIG_(LTO_CLANG|HZ=|UCLAMP_TASK|TCP_CONG_BBR|DEFAULT_TCP_CONG|ZRAM|MQ_IOSCHED_DEADLINE|IOSCHED_BFQ|KSU|KPROBES)=' "$OUT_DIR/.config" || true
 
+echo "[INFO] Status memori & disk sebelum kompilasi:"
+free -h || true
+df -h / || true
+
 echo "[STEP 3/3] Kompilasi Image.gz (Helio G100 / arm64) dengan -j$JOBS..."
-if ! make "${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a "$BUILD_LOG"; then
+set +e
+make "${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a "$BUILD_LOG"
+BUILD_RC="${PIPESTATUS[0]}"
+set -e
+
+if [ "$BUILD_RC" -ne 0 ]; then
+  if [ "$BUILD_RC" -eq 137 ] || [ "$BUILD_RC" -eq 143 ]; then
+    echo ""
+    echo "[ERROR] Proses dihentikan oleh sistem (exit code $BUILD_RC - kemungkinan kehabisan RAM saat LTO Clang Full atau runner timeout/cancel)."
+    echo "[SARAN] Coba pilih lto_mode: thin atau kurangi build_jobs menjadi 2 atau 1."
+  fi
   print_error_summary
-  exit 1
+  exit "$BUILD_RC"
 fi
 
 ARTIFACT_IMG="$OUT_DIR/arch/arm64/boot/Image.gz"

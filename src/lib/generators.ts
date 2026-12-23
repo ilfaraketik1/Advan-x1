@@ -465,10 +465,24 @@ fi
 echo "[INFO] Verifikasi parameter inti:"
 grep -E 'CONFIG_(LTO_CLANG|HZ=|UCLAMP_TASK|TCP_CONG_BBR|DEFAULT_TCP_CONG|ZRAM|MQ_IOSCHED_DEADLINE|IOSCHED_BFQ|KSU|KPROBES)=' "$OUT_DIR/.config" || true
 
+echo "[INFO] Status memori & disk sebelum kompilasi:"
+free -h || true
+df -h / || true
+
 echo "[STEP 3/3] Kompilasi Image.gz (Helio G100 / arm64) dengan -j$JOBS..."
-if ! make "\${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a "$BUILD_LOG"; then
+set +e
+make "\${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a "$BUILD_LOG"
+BUILD_RC="\${PIPESTATUS[0]}"
+set -e
+
+if [ "$BUILD_RC" -ne 0 ]; then
+  if [ "$BUILD_RC" -eq 137 ] || [ "$BUILD_RC" -eq 143 ]; then
+    echo ""
+    echo "[ERROR] Proses dihentikan oleh sistem (exit code $BUILD_RC - kemungkinan kehabisan RAM saat LTO Clang Full atau runner timeout/cancel)."
+    echo "[SARAN] Coba pilih lto_mode: thin atau kurangi build_jobs menjadi 2 atau 1."
+  fi
   print_error_summary
-  exit 1
+  exit "$BUILD_RC"
 fi
 
 ARTIFACT_IMG="$OUT_DIR/arch/arm64/boot/Image.gz"
@@ -796,10 +810,10 @@ on:
         type: string
         default: '${config.localVersion}'
       build_jobs:
-        description: 'Jumlah thread make (pilih 1 untuk log linear saat debug)'
+        description: 'Jumlah thread make (2 disarankan untuk Full LTO di runner gratis)'
         required: false
         type: choice
-        default: '4'
+        default: '2'
         options:
           - auto
           - '4'
@@ -809,13 +823,32 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 180
     steps:
       - name: Checkout Advan-x1 config repo
         uses: actions/checkout@v4
 
-      - name: Maximize disk space
+      - name: Maximize disk space & add swap (cegah exit code 143 / OOM)
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \\
+            /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          sudo apt-get clean || true
+          FREE_GB=$(df -BG / | awk 'NR==2 {gsub("G","",$4); print $4}')
+          echo "[INFO] Sisa ruang disk: \${FREE_GB}G"
+          if [ "$FREE_GB" -ge 45 ]; then
+            SWAP_GB=12
+          elif [ "$FREE_GB" -ge 34 ]; then
+            SWAP_GB=8
+          else
+            SWAP_GB=4
+          fi
+          echo "[INFO] Membuat swapfile \${SWAP_GB}G untuk mencegah SIGTERM/OOM saat LTO..."
+          sudo fallocate -l "\${SWAP_GB}G" /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1G count="$SWAP_GB" status=none
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          sudo sysctl -w vm.swappiness=20 || true
+          free -h
           df -h
 
       - name: Install build dependencies & cross-compilers
@@ -1070,8 +1103,8 @@ jobs:
           export TOOLCHAIN_DIR="$(pwd)/toolchain/clang"
           bash kernel/build.sh
 
-      - name: Upload build log on failure
-        if: failure()
+      - name: Upload build log on failure or cancel
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: advan-x1-build-log-\${{ inputs.preset }}-\${{ inputs.kernel_branch }}
